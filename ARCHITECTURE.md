@@ -51,7 +51,7 @@ service-ai ──(ai.report)──▶ congestion.ai.report ──▶ congestion 
 - MySQL 8.0 — `danburn_congestion`, `danburn_map`. DB·사용자 생성은 `mysql/init/` (최초 기동 전용) + CD 의 `Ensure MySQL DB users exist` 스텝
 - Redis 7 — 혼잡도 캐시(15분 TTL), AI 리포트 캐시, 중복 LLM 요청 방지 분산락
 - RabbitMQ — `congestion.events` topic exchange, DLQ 포함. 메트릭은 15692 포트
-- 외부 API — 서울시 공공 API(혼잡도), ODsay(경로), Cerebras/OpenAI 호환 LLM, DuckDuckGo News(MCP `search_web`)
+- 외부 API — 서울시 공공 API(혼잡도), ODsay(경로), Cerebras/OpenAI 호환 LLM, 서울시 실시간 도시데이터(MCP `get_place_status`)
 - 관측성 — OTel Collector(4317/4318) → Grafana + Prometheus + Loki (`observability` 컨테이너, 3000)
 - 환경변수는 Infisical 이 주입한다. `.env` 를 저장소에 두지 않는다
 

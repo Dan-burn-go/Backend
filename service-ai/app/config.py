@@ -11,8 +11,7 @@ class Settings(BaseSettings):
     # ── MCP Tool Calling ──
     mcp_max_tool_hops: int = 1
     mcp_tool_timeout_seconds: float = 5.0
-    mcp_search_max_results: int = 5
-    mcp_search_region: str = "kr-kr"
+    seoul_api_key: str = ""  # 서울시 실시간 도시데이터 (service-congestion 과 같은 키)
 
     # ── Rate Limit (요청수 + 토큰 예산 기반) ──
     # - gpt-oss-120b: RPM 5 / TPM 30,000 / TPH 1,000,000 / TPD 1,000,000
