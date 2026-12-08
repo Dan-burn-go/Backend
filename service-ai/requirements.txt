@@ -7,7 +7,6 @@ aio-pika==9.5.4
 redis>=5.0.1
 tiktoken>=0.7.0
 mcp==1.27.0
-ddgs==9.14.2
 opentelemetry-sdk>=1.25.0
 opentelemetry-exporter-otlp>=1.25.0
 opentelemetry-instrumentation-fastapi>=0.46b0

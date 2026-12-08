@@ -37,7 +37,7 @@ class TestBuildSystemPrompt:
         out = prompt_module.build_system_prompt(_WED)
 
         assert "현재 날짜: 2026-05-27 (수요일, 평일)" in out
-        assert "search_web 호출 금지" in out
+        assert "get_place_status 호출 금지" in out
 
 
 class TestBuildAnomalyPrompt:
@@ -59,11 +59,14 @@ class TestBuildAnomalyPrompt:
         assert "미확인" not in out
         assert "원인 불명" not in out
 
-    def test_today_marker_rule_uses_today_iso_only(self) -> None:
-        # body 매칭 룰의 {today} 는 weekday 라벨이 아닌 ISO 날짜만 들어가야 함
+    def test_citydata_rules_present(self) -> None:
+        # 도시데이터에 있는 항목만 근거로 쓰고, 도로 소통은 단독 원인 금지
         out = prompt_module.build_anomaly_system_prompt(_WED)
 
-        assert "body 에 오늘 날짜(2026-05-27)와 일치하는" in out
+        assert "[도시데이터 사용 규칙 — 엄격]" in out
+        assert "결과에 없는 사건을 지어내지 마세요" in out
+        assert "단독 원인으로 쓰지 마세요" in out
+        assert "search_web" not in out
 
     def test_area_name_placeholder_is_literal(self) -> None:
         # {area_name} 은 LLM 에게 placeholder 힌트 — escape 되어 리터럴로 남아야 함
@@ -81,5 +84,4 @@ class TestBuildAnomalyPrompt:
         assert "행사 일시가 오늘(2026-05-27)이 아니면" in out
         assert "3시간 전부터" in out
         assert "종료 후 1~2시간" in out
-        assert "약 3시간을 종료로 가정" in out
         assert "둘 이상이면" in out
