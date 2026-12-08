@@ -36,7 +36,8 @@ Congestion Service ──(congestion.busy)──▶ AI Service ──(ai.report)
 
 ## Function Calling (MCP)
 - in-process MCP 서버 (`app/ai/mcp/server.py`) + in-memory transport 클라이언트 (`app/ai/mcp/client.py`)
-- `search_web` tool: DuckDuckGo News (`ddgs`, region `kr-kr`), top 5 제목+날짜만 반환
+- `get_place_status` tool: 서울시 실시간 도시데이터(`citydata`)에서 사고통제·오늘 행사(7일 미만, 온라인 제외)·도로·날씨·재난문자만 추려 반환. 키는 `SEOUL_API_KEY`
+- 원인 신호(통제·행사·재난문자·강수)가 없으면 tool 결과를 버리고 일반 분석으로 재생성 (환각 차단)
 - max_hops=1 (LLM round trip 최대 2회 고정), parallel tool calls 지원
 - TPD soft limit 80% 도달 시 tools 미주입 (기본 분석만)
 - 시스템 프롬프트에 KST 오늘 날짜 + 시간대×지역 매트릭스 룰 주입
@@ -68,7 +69,7 @@ service-ai/
 │   │   ├── factory.py         # 환경변수 기반 팩토리
 │   │   ├── rate_limiter.py    # TPM/TPD + soft limit
 │   │   └── mcp/
-│   │       ├── server.py      # in-process MCP 서버 (search_web)
+│   │       ├── server.py      # in-process MCP 서버 (get_place_status)
 │   │       └── client.py      # in-memory transport 클라이언트
 │   └── models/
 │       └── schemas.py         # CongestionEvent, AnalysisResult

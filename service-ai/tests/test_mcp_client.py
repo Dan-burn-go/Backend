@@ -32,7 +32,7 @@ class TestMCPClientNotStarted:
     async def test_call_tool_raises_when_not_started(self):
         client = MCPClient()
         with pytest.raises(RuntimeError, match="시작되지 않았습니다"):
-            await client.call_tool("search_web", {})
+            await client.call_tool("get_place_status", {})
 
     @pytest.mark.asyncio
     async def test_stop_safe_when_not_started(self):
@@ -81,13 +81,13 @@ class TestMCPClientStarted:
     @pytest.mark.asyncio
     async def test_list_tools_returns_openai_format(self):
         client = MCPClient()
-        tools = [_make_fake_tool("search_web"), _make_fake_tool("get_weather")]
+        tools = [_make_fake_tool("get_place_status"), _make_fake_tool("get_weather")]
         session = self._fake_session(tools=tools)
         async with self._patched_start(client, session):
             result = await client.list_tools()
         assert len(result) == 2
         assert result[0]["type"] == "function"
-        assert result[0]["function"]["name"] == "search_web"
+        assert result[0]["function"]["name"] == "get_place_status"
         assert result[1]["function"]["name"] == "get_weather"
 
     @pytest.mark.asyncio
@@ -95,7 +95,7 @@ class TestMCPClientStarted:
         client = MCPClient()
         session = self._fake_session(call_result_text="검색 결과입니다")
         async with self._patched_start(client, session):
-            result = await client.call_tool("search_web", {"query": "강남 혼잡"})
+            result = await client.call_tool("get_place_status", {"area_name": "강남역"})
         assert "검색 결과입니다" in result
 
     @pytest.mark.asyncio
@@ -112,5 +112,5 @@ class TestMCPClientStarted:
         session.call_tool.return_value = call_result
 
         async with self._patched_start(client, session):
-            result = await client.call_tool("search_web", {})
+            result = await client.call_tool("get_place_status", {})
         assert result == '{"results": []}'

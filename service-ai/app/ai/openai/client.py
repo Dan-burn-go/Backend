@@ -1,7 +1,7 @@
 """OpenAIAnalyzer — Cerebras API + MCP tool calling 으로 혼잡 원인 분석.
 
 - max_hops=1: LLM round trip 최대 2회 (initial → tool result → final)
-- 검색이 오늘 일정을 확증 못 하면 tool 미사용 일반 분석으로 재생성 (환각 차단)
+- 도시데이터에 원인 신호(통제·행사·재난문자·강수)가 없으면 tool 미사용 일반 분석으로 재생성 (환각 차단)
 - parallel tool calls 지원
 - TPD soft limit 도달 시 tools 미주입
 - 분석 1건당 구조화 INFO 로그 (Grafana → 외부 LLM 채점)
@@ -13,7 +13,7 @@ import asyncio
 import json
 import logging
 import re
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -36,11 +36,6 @@ RESPONSE_TOKEN_BUDGET = 400
 _KST = ZoneInfo("Asia/Seoul")
 
 
-def _now_kst_date() -> date:
-    """KST 기준 오늘 날짜. 테스트에서 monkeypatch로 고정 가능."""
-    return datetime.now(_KST).date()
-
-
 def _parse_ref_datetime(events: list[CongestionEvent]) -> datetime | None:
     """이벤트 population_time 을 KST datetime 으로 파싱. 실패 시 None.
 
@@ -56,111 +51,18 @@ def _parse_ref_datetime(events: list[CongestionEvent]) -> datetime | None:
         return None
 
 
-def _today_date_variants(today: date) -> list[str]:
-    """오늘 날짜를 한국 뉴스 본문에서 마주칠 만한 표기 변형 목록.
+def _has_cause_signal(tool_results: list[dict[str, Any]]) -> bool:
+    """도시데이터에 혼잡 원인으로 쓸 만한 신호가 하나라도 있으면 True.
 
-    한 변형이라도 등장하면 '검색 결과가 오늘 일정을 다룬다'고 본다.
+    신호가 없는데 모델이 원인을 적었다면 지어낸 것이므로 신뢰하지 않는다.
     """
-    y, m, d = today.year, today.month, today.day
-    return [
-        f"{y}-{m:02d}-{d:02d}",
-        f"{y}.{m:02d}.{d:02d}",
-        f"{y}/{m:02d}/{d:02d}",
-        f"{y}년 {m}월 {d}일",
-        f"{y}년{m}월{d}일",
-        f"{m}월 {d}일",
-        f"{m}/{d}",
-        f"{m}-{d}",
-        f"{m}.{d}",
-        f"{m:02d}/{d:02d}",
-        f"{m:02d}-{d:02d}",
-    ]
-
-
-def _has_today_marker(text: str, today: date) -> bool:
-    return any(v in text for v in _today_date_variants(today))
-
-
-# 발행일을 이벤트일 기준 '최근'으로 인정할 폭(일). 가드의 실제 적은 몇 달 전
-# 기사 합성이므로 정확히 오늘이 아니라 최근이면 충분하다. 다일(多日) 집회·행사 커버.
-_RECENT_WINDOW_DAYS = 2
-
-# DDG 백엔드별 상대 발행일 표기 ("15 hours ago", "1일 전" 등) 파싱용.
-# ago/전 접미사를 강제해 절대날짜("5월 1일")의 '1일'을 상대표현으로 오파싱하는 것을 막는다.
-_RELATIVE_DATE_RE = re.compile(
-    r"(\d+)\s*(second|minute|hour|day|week|month|초|분|시간|일|주|개월|달)(?:s?\s+ago|\s*전)"
-)
-
-
-def _parse_pub_date(date_str: str, today: date) -> date | None:
-    """기사 발행일을 date 로 파싱. ISO·상대표현 모두 처리, 실패 시 None.
-
-    DDG 는 호출마다 백엔드를 바꿔 date 형식이 ISO 거나 "15 hours ago" 처럼
-    상대표현이다. 상대표현은 today(이벤트일) 기준으로 환산한다.
-    """
-    s = date_str.strip()
-    if not s:
-        return None
-    try:
-        # Python 3.10 이하 fromisoformat 은 'Z' 접미사 미지원 → +00:00 으로 치환
-        iso = s[:-1] + "+00:00" if s.endswith(("Z", "z")) else s
-        dt = datetime.fromisoformat(iso)
-        dt = dt.astimezone(_KST) if dt.tzinfo else dt.replace(tzinfo=_KST)
-        return dt.date()
-    except ValueError:
-        pass
-    low = s.lower()
-    if "today" in low or "오늘" in low:
-        return today
-    if "yesterday" in low or "어제" in low:
-        return today - timedelta(days=1)
-    m = _RELATIVE_DATE_RE.search(low)
-    if m:
-        n = int(m.group(1))
-        unit = m.group(2)
-        if unit in ("second", "minute", "초", "분"):
-            return today
-        if unit in ("hour", "시간"):
-            # 24h 이상(예: 72 hours ago=3일 전)은 일 단위로 환산해야 가드를 우회 안 함
-            return today - timedelta(days=n // 24)
-        if unit in ("day", "일"):
-            return today - timedelta(days=n)
-        if unit in ("week", "주"):
-            return today - timedelta(weeks=n)
-        if unit in ("month", "개월", "달"):
-            return today - timedelta(days=30 * n)
-    return None
-
-
-def _result_date_recent(date_str: str, today: date) -> bool:
-    """기사 발행일이 이벤트일 기준 _RECENT_WINDOW_DAYS 이내면 True.
-
-    한국 뉴스는 본문에 '6일'처럼 월을 생략해 본문 토큰 매칭이 자주 실패한다.
-    최근 발행 뉴스는 오늘 이벤트일 가능성이 높고, 발행일 기준이라 몇 달 전
-    기사 합성은 같이 차단되므로 본문 토큰 매칭의 보완 신호로 쓴다.
-    """
-    art = _parse_pub_date(date_str, today)
-    if art is None:
-        return False
-    return abs((art - today).days) <= _RECENT_WINDOW_DAYS
-
-
-def _results_cover_today(tool_results: list[dict[str, Any]], today: date) -> bool:
-    """검색 결과가 오늘(이벤트일) 일정을 다룬 것으로 볼 수 있으면 True.
-
-    - 기사 발행일이 최근(±_RECENT_WINDOW_DAYS)이거나
-    - title+body 합본에 오늘 날짜 표기가 하나라도 있으면 통과.
-    있으면 모델 응답을 신뢰한다. 없으면 모델이 과거 기사로 사건을 합성했을 수
-    있으므로 신뢰하지 않는다.
-    """
-    if any(_result_date_recent(r.get("date") or "", today) for r in tool_results):
-        return True
-    haystack = " ".join(
-        part
-        for r in tool_results
-        for part in (r.get("body") or "", r.get("title") or "")
-    )
-    return _has_today_marker(haystack, today)
+    for r in tool_results:
+        if r.get("accidents") or r.get("events") or r.get("disaster_messages"):
+            return True
+        precipitation = (r.get("weather") or {}).get("precipitation")
+        if precipitation and precipitation != "없음":
+            return True
+    return False
 
 
 class OpenAIAnalyzer(AIAnalyzer):
@@ -245,28 +147,22 @@ class OpenAIAnalyzer(AIAnalyzer):
                     "tool_call_id": tc["id"],
                     "content": result,
                 })
-                if args.get("query"):
-                    tool_queries.append(str(args["query"]))
+                if args.get("area_name"):
+                    tool_queries.append(str(args["area_name"]))
                 try:
                     parsed_result = json.loads(result)
-                    for r in parsed_result.get("results") or []:
-                        tool_results_flat.append({
-                            "title": r.get("title", ""),
-                            "date": r.get("date", ""),
-                            "body": r.get("body", ""),
-                        })
+                    if isinstance(parsed_result, dict):
+                        tool_results_flat.append(parsed_result)
                 except json.JSONDecodeError:
                     pass
             # hop 2 — tools 미주입 (가드레일 #1: round trip 2회 고정)
             message = await self._call_llm(messages, tools=None)
 
-        # 검색은 했지만 결과 본문에 오늘(이벤트 발생일) 날짜가 없으면(외부 이벤트 확증 실패)
-        # tool_call 이 없던 것처럼 일반 분석으로 재생성한다.
-        # 모델이 과거 기사로 사건을 합성하는 환각을 막고, 일반 패턴 원인을 직접 작성하게 함.
-        ref_date = ref_dt.date() if ref_dt else _now_kst_date()
-        if tool_called and not _results_cover_today(tool_results_flat, ref_date):
+        # 도시데이터를 조회했지만 원인 신호가 없으면 tool_call 이 없던 것처럼 일반 분석으로 재생성한다.
+        # 모델이 없는 사건을 지어내는 환각을 막고, 일반 패턴 원인을 직접 작성하게 함.
+        if tool_called and not _has_cause_signal(tool_results_flat):
             logger.warning(
-                "[OpenAI] 검색 결과에 오늘 날짜 없음 - 일반 분석으로 재생성 (events=%d)",
+                "[OpenAI] 도시데이터에 원인 신호 없음 - 일반 분석으로 재생성 (events=%d)",
                 len(events),
             )
             general_messages: list[dict[str, Any]] = [
